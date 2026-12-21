@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <link rel="icon" href="data:," />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>bad4bad</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; }
+      body { font: 13px Arial, SimSun, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; color: #000; }
+      #gate { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+      .win { width: 320px; background: #d4d0c8; border: 2px solid; border-color: #fff #404040 #404040 #fff; box-shadow: 1px 1px 0 #000; }
+      .title { background: #0a246a; color: #fff; padding: 3px 6px; font-weight: bold; }
+      .body { padding: 14px 14px 10px; }
+      .body p { margin: 0 0 8px; }
+      input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 3px 4px; font: inherit; border: 2px solid; border-color: #404040 #fff #fff #404040; background: #fff; }
+      label { display: flex; align-items: center; gap: 4px; margin: 8px 0; user-select: none; }
+      .row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+      button { font: inherit; min-width: 72px; padding: 3px 10px; background: #d4d0c8; border: 2px solid; border-color: #fff #404040 #404040 #fff; cursor: pointer; }
+      button:active { border-color: #404040 #fff #fff #404040; }
+      button:disabled { color: #808080; cursor: default; }
+      a { color: #00e; cursor: pointer; text-decoration: underline; }
+      #msg { min-height: 16px; margin-top: 8px; color: #a00; }
+      #msg.ok { color: #060; }
+      #ver { position: fixed; right: 8px; bottom: 6px; color: #666; font-size: 11px; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="gate">
+      <form class="win" id="form" autocomplete="off">
+        <div class="title">bad4bad</div>
+        <div class="body">
+          <p>请输入密钥以开始游戏：</p>
+          <input id="key" type="password" autocomplete="off" spellcheck="false" autofocus data-testid="gate-key" />
+          <label><input id="remember" type="checkbox" data-testid="gate-remember" />记住本设备（下次免输入）</label>
+          <div class="row">
+            <a id="forget" data-testid="gate-forget">忘记密钥</a>
+            <button id="go" type="submit" data-testid="gate-go">进入</button>
+          </div>
+          <div id="msg" role="alert" data-testid="gate-msg"></div>
+        </div>
+      </form>
+    </div>
+    <div id="ver"></div>
+    <script type="application/json" id="manifest">{"version":"v2.2.0","iterations":300000,"salt":"ZT8CZq102CUelFS0LjIXug==","js":{"path":"assets/index-DcRr7sZy.js","url":"assets/index-DcRr7sZy.js.enc","iv":"ODE8VbNRSP1woxZV"},"css":{"path":"assets/index-DFaYRXG5.css","url":"assets/index-DFaYRXG5.css.enc","iv":"4K72sFjVcgmybBJg"},"data":[{"path":"assets/data/userdata.dat","url":"assets/data/userdata.dat.enc","iv":"/5AE3NTQv22aCMxT"}]}</script>
+    <script type="module">
+      // 密钥页：用口令经 PBKDF2(SHA-256) 派生 AES-GCM-256 密钥，解密游戏主程序 / 样式 / 数据后动态加载。
+      // 口令错误 = AES-GCM 认证失败；页面里没有口令或其哈希。
+      const M = JSON.parse(document.getElementById('manifest').textContent);
+      const $ = (id) => document.getElementById(id);
+      const LS = 'bad4bad.gate.key';
+      const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      const abs = (p) => new URL(p, document.baseURI).href;
+      $('ver').textContent = M.version;
+      const say = (t, ok) => { $('msg').textContent = t; $('msg').className = ok ? 'ok' : ''; };
+
+      async function derive(pass) {
+        const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(M.salt), iterations: M.iterations }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      }
+      async function dec(key, f) {
+        const r = await fetch(abs(f.url), { cache: 'no-cache' });
+        if (!r.ok) throw new Error('下载失败：' + f.url + '（' + r.status + '）');
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(f.iv) }, key, await r.arrayBuffer());
+      }
+
+      async function launch(pass) {
+        const key = await derive(pass);
+        // 先解密入口 js：口令错在这一步就会失败（OperationError），其余文件不再下载
+        let js;
+        try { js = await dec(key, M.js); } catch (e) { if (e instanceof DOMException && e.name === 'OperationError') throw Object.assign(new Error('bad key'), { bad: true }); throw e; }
+        const [css, ...data] = await Promise.all([dec(key, M.css), ...M.data.map((f) => dec(key, f))]);
+        const served = new Map(M.data.map((f, i) => [abs(f.path), data[i]]));
+        const realFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, document.baseURI).href;
+          const buf = served.get(u);
+          return buf ? Promise.resolve(new Response(buf.slice(0), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } })) : realFetch(input, init);
+        };
+        const st = document.createElement('style');
+        st.textContent = new TextDecoder().decode(css);
+        document.head.appendChild(st);
+        $('gate').remove();
+        $('ver').remove();
+        await import(URL.createObjectURL(new Blob([js], { type: 'text/javascript' })));
+      }
+
+      async function attempt(pass, remember) {
+        $('go').disabled = true;
+        say('正在验证…', true);
+        try {
+          await launch(pass);
+          if (remember) localStorage.setItem(LS, pass);
+          return true;
+        } catch (e) {
+          if (e && e.bad) say('密钥错误，请重新输入。');
+          else say('加载失败：' + (e && e.message ? e.message : e));
+          if (!document.getElementById('gate')) location.reload();
+          return false;
+        } finally {
+          const g = $('go'); if (g) g.disabled = false;
+        }
+      }
+
+      $('form').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const pass = $('key').value.trim();
+        if (!pass) { say('请输入密钥。'); return; }
+        attempt(pass, $('remember').checked);
+      });
+      $('forget').addEventListener('click', () => {
+        localStorage.removeItem(LS);
+        $('key').value = '';
+        say('已清除本设备保存的密钥。找回密钥请联系发布者。', true);
+      });
+
+      const saved = localStorage.getItem(LS);
+      if (saved) {
+        $('gate').style.visibility = 'hidden';
+        attempt(saved, false).then((ok) => {
+          if (!ok) { localStorage.removeItem(LS); $('gate').style.visibility = ''; say('本设备保存的密钥已失效，请重新输入。'); }
+        });
+      }
+    </script>
+  </body>
+</html>
